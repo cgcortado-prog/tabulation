@@ -80,12 +80,14 @@ competition ranks (1, 2, 2, 4); unscored contestants have no rank. Results remai
 provisional while judges are still submitting. Individual judge reports show the
 judge's scores without administrator overrides.
 
-Judges finalize complete score sheets after all pending edits have synced.
-Administrators can finalize an event only when every judge's sheet is finalized
-and criterion weights total 100%. Finalized results block scoring, score unlocks,
-overrides, participant/criterion changes, and score resets. Administrators can
-explicitly reopen results. Progress panels refresh every five seconds and show
-saved, missing, and finalized counts separately.
+Scores autosave while being entered. After every criterion for every contestant
+has saved, the judge can confirm one final submission for the whole score sheet;
+a five-second countdown runs before the scores become read-only. Finalized scores
+cannot be edited by that judge.
+An administrator's event-wide score reset clears finalization and permits rescoring.
+Feedback is prompted after all contestants have been finalized. Scoring is
+unavailable for archived or completed events. Progress panels refresh every five
+seconds and show saved and missing counts.
 
 ## Verification
 

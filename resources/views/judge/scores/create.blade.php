@@ -52,12 +52,16 @@
 </div>
 
 <script>
+var scoreInput = document.getElementById('score');
+scoreInput.addEventListener('input', function() {
+    if (this.value !== '' && Number(this.value) > Number(this.max)) this.value = this.max;
+});
+
 document.getElementById('criteria_id').addEventListener('change', function() {
     var selectedOption = this.options[this.selectedIndex];
     if (!selectedOption.value) return;
     
     var maxPoints = selectedOption.getAttribute('data-max') || 100;
-    var scoreInput = document.getElementById('score');
     var maxLabel = document.getElementById('score-max-label');
     
     scoreInput.max = maxPoints;

@@ -86,22 +86,16 @@ class ResultsCalculator
     {
         [$results, $criteria, $judges] = $this->calculate($event);
         $expected = count($results) * $criteria->count();
-        $scoresValid = collect($results)->every(fn ($result) => collect($result['criteria_scores'])->every(
-            fn ($cell) => $cell['scores']->every(fn ($score) => $score->score >= 0 && $score->score <= $cell['criteria']->max_points)
-        ));
         $rows = $judges->map(function ($judge) use ($results, $expected) {
             $scores = collect($results)->flatMap(fn ($row) => $row['scores']->where('judge_id', $judge->id)->values());
 
-            return ['judge' => $judge, 'submitted' => $scores->count(), 'locked' => $scores->where('is_locked', true)->count(),
+            return ['judge' => $judge, 'submitted' => $scores->count(),
                 'expected' => $expected, 'missing' => max(0, $expected - $scores->count()),
                 'percent' => $expected ? (int) round($scores->count() / $expected * 100) : 0,
                 'last_saved_at' => $scores->max('updated_at')];
         });
 
         return ['judges' => $rows, 'expected' => $expected * $judges->count(),
-            'submitted' => $rows->sum('submitted'), 'locked' => $rows->sum('locked'),
-            'ready' => $scoresValid && $expected > 0 && $judges->isNotEmpty() && $rows->every(fn ($row) => $row['submitted'] === $expected && $row['locked'] === $expected),
-            'scores_valid' => $scoresValid,
-            'weights_valid' => abs($criteria->sum('weight') - 100) < 0.001 && $criteria->every(fn ($criterion) => $criterion->weight >= 0 && $criterion->max_points > 0)];
+            'submitted' => $rows->sum('submitted')];
     }
 }

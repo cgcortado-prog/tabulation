@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Contestant extends Model
 {
-    use HasFactory, SoftDeletes, \App\Models\Concerns\ProtectsFinalizedEvent;
+    use HasFactory, SoftDeletes;
 
     protected $table = 'contestants';
 

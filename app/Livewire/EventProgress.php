@@ -20,9 +20,8 @@ class EventProgress extends Component
     public function render()
     {
         abort_unless(auth()->user()?->isAdmin(), 403);
-        $event = Event::findOrFail($this->eventId);
-        $progress = app(ResultsCalculator::class)->progress($event);
+        $progress = app(ResultsCalculator::class)->progress(Event::findOrFail($this->eventId));
 
-        return view('livewire.event-progress', compact('event', 'progress'));
+        return view('livewire.event-progress', compact('progress'));
     }
 }

@@ -68,7 +68,6 @@ class ScoringIntegrityTest extends TestCase
         $replacement = $this->submit(['score' => 45]);
         $this->assertSame($score->id, $replacement->id);
         $this->assertSame(1, Score::withTrashed()->count());
-        $this->assertFalse($replacement->is_locked);
     }
 
     public function test_inactive_judges_cannot_write(): void
@@ -83,50 +82,28 @@ class ScoringIntegrityTest extends TestCase
         $this->assertDatabaseCount('scores', 0);
     }
 
-    public function test_incomplete_score_sheets_cannot_be_finalized(): void
+    public function test_legacy_lock_flags_do_not_block_score_changes_or_admin_overrides(): void
     {
         $score = $this->submit();
-        Criteria::create(['event_id' => $this->event->id, 'name' => 'Missing', 'weight' => 0]);
-        $this->postJson(route('scores.finalize'))->assertUnprocessable();
-        $this->postJson(route('scores.lock', $score), ['score_ids' => [$score->id]])->assertUnprocessable();
-        $this->assertFalse($score->fresh()->is_locked);
-    }
+        $score->forceFill(['is_locked' => true, 'locked_at' => now()])->save();
+        $this->event->forceFill(['results_locked' => true])->save();
 
-    public function test_results_require_all_judges_and_criteria_before_finalization(): void
-    {
-        $this->submit();
-        $this->actingAs($this->admin())->postJson(route('tabulation.lock'), ['event_id' => $this->event->id])->assertUnprocessable();
-        $this->assertFalse($this->event->fresh()->results_locked);
-    }
+        $this->postJson(route('scores.store'), $this->payload(['score' => 45]))->assertOk();
+        $this->assertEquals(45, $score->fresh()->score);
+        $this->contestant->update(['name' => 'Updated']);
+        $this->criteria->update(['weight' => 90]);
+        $this->assertSame('Updated', $this->contestant->fresh()->name);
+        $this->assertEquals(90, $this->criteria->fresh()->weight);
 
-    public function test_finalized_results_block_score_writes_unlocks_deletes_and_overrides(): void
-    {
-        $score = $this->submit();
-        $this->post(route('scores.finalize'))->assertSessionHas('success');
         $admin = $this->admin();
-        $this->actingAs($admin)->post(route('tabulation.lock'), ['event_id' => $this->event->id])->assertSessionHas('success');
-        $this->assertTrue($this->event->fresh()->results_locked);
-        $this->postJson(route('tabulation.override'), ['contestant_id' => $this->contestant->id, 'total_score' => 99])->assertStatus(423);
-        $this->postJson(route('events.resetScores', $this->event))->assertStatus(423);
-        $this->deleteJson(route('contestants.destroy', $this->contestant))->assertStatus(423);
-        $this->deleteJson(route('criteria.destroy', $this->criteria))->assertStatus(423);
-        $this->actingAs($this->judge);
-        $this->postJson(route('scores.store'), $this->payload(['score' => 45]))->assertStatus(423);
-        $this->putJson(route('scores.update', $score), $this->payload(['score' => 45]))->assertStatus(423);
-        $this->postJson(route('scores.unlock', $score))->assertStatus(423);
-        $this->deleteJson(route('scores.destroy', $score))->assertStatus(423);
-        $this->assertEquals(40, $score->fresh()->score);
-        $this->actingAs($admin)->post(route('tabulation.unlock'), ['event_id' => $this->event->id])->assertSessionHas('success');
-        $this->actingAs($this->judge)->post(route('scores.unlock', $score))->assertSessionHas('success');
-        $this->submit(['score' => 45]);
-    }
+        $this->actingAs($admin)->post(route('tabulation.override'), [
+            'contestant_id' => $this->contestant->id,
+            'total_score' => 99,
+        ])->assertSessionHas('success');
+        $this->assertDatabaseHas('tabulations', ['contestant_id' => $this->contestant->id, 'total_score' => 99]);
 
-    public function test_weights_must_total_100_before_finalization(): void
-    {
-        $this->submit();
-        $this->post(route('scores.finalize'));
-        $this->criteria->update(['weight' => 80]);
-        $this->actingAs($this->admin())->postJson(route('tabulation.lock'), ['event_id' => $this->event->id])->assertUnprocessable();
+        $this->post(route('events.resetScores', $this->event))->assertSessionHas('success');
+        $this->assertSame(0, Score::where('contestant_id', $this->contestant->id)->count());
     }
 
     public function test_weighting_normalizes_each_criteria_maximum(): void
@@ -141,17 +118,6 @@ class ScoringIntegrityTest extends TestCase
         $this->assertEquals(60, $results[0]['criteria_scores'][$other->id]['weighted']);
         $this->actingAs($this->admin())->get(route('results.show', $this->event))->assertOk()
             ->assertSee('20.00%')->assertSee('60.00%');
-    }
-
-    public function test_changed_criteria_limits_cannot_finalize_invalid_existing_scores(): void
-    {
-        $this->submit();
-        $this->post(route('scores.finalize'));
-        $this->criteria->update(['max_points' => 30]);
-        $progress = app(ResultsCalculator::class)->progress($this->event);
-        $this->assertFalse($progress['scores_valid']);
-        $this->assertFalse($progress['ready']);
-        $this->actingAs($this->admin())->postJson(route('tabulation.lock'), ['event_id' => $this->event->id])->assertUnprocessable();
     }
 
     public function test_ties_use_competition_ranking_and_unscored_rows_have_no_rank(): void
@@ -169,7 +135,7 @@ class ScoringIntegrityTest extends TestCase
         $this->assertSame(['First', 'Second', 'Third', 'Unscored'], array_map(fn ($r) => $r['contestant']->name, $results));
     }
 
-    public function test_progress_ignores_foreign_criteria_and_distinguishes_saved_from_finalized(): void
+    public function test_progress_ignores_foreign_criteria_and_counts_saved_scores(): void
     {
         $this->submit();
         $otherEvent = Event::create(['name' => 'Other', 'date' => '2026-12-04']);
@@ -177,9 +143,7 @@ class ScoringIntegrityTest extends TestCase
         Score::create($this->payload(['judge_id' => $this->judge->id, 'criteria_id' => $other->id]));
         $progress = app(ResultsCalculator::class)->progress($this->event);
         $this->assertSame(1, $progress['submitted']);
-        $this->assertFalse($progress['ready']);
-        $this->post(route('scores.finalize'));
-        $this->assertTrue(app(ResultsCalculator::class)->progress($this->event)['ready']);
+        $this->assertSame(1, $progress['expected']);
     }
 
     public function test_overrides_do_not_replace_individual_judge_scores(): void

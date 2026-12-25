@@ -14,7 +14,6 @@ use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
 class TabulationController extends Controller
 {
@@ -227,47 +226,11 @@ class TabulationController extends Controller
         DB::transaction(function () use ($request) {
             $contestant = Contestant::findOrFail($request->contestant_id);
             $event = Event::whereKey($contestant->event_id)->lockForUpdate()->firstOrFail();
-            abort_if($event->results_locked, 423, 'Finalized results cannot be overridden.');
             Tabulation::updateOrCreate(['contestant_id' => $contestant->id], ['event_id' => $event->id, 'total_score' => $request->total_score]);
             AuditLog::log('score_override', 'Overridden total for contestant '.$contestant->name.' to '.$request->total_score);
         }, 3);
 
         return back()->with('success', 'Score overridden successfully.');
-    }
-
-    // Finalize only complete, correctly weighted score sheets.
-    public function lock(Request $request)
-    {
-        $request->validate(['event_id' => 'required|exists:events,id']);
-        DB::transaction(function () use ($request) {
-            $event = Event::whereKey($request->event_id)->lockForUpdate()->firstOrFail();
-            $progress = app(ResultsCalculator::class)->progress($event);
-            if (! $progress['ready'] || ! $progress['weights_valid']) {
-                throw ValidationException::withMessages(['event_id' => 'Every judge must finalize all scores and criteria weights must total 100% before results can be locked.']);
-            }
-            $event->results_locked = true;
-            $event->save();
-            foreach ($event->contestants as $contestant) {
-                Tabulation::updateOrCreate(['contestant_id' => $contestant->id], ['event_id' => $event->id, 'is_locked' => true]);
-            }
-            AuditLog::log('results_locked', 'Finalized results for event '.$event->name);
-        }, 3);
-
-        return back()->with('success', 'Results finalized. Scoring and overrides are locked.');
-    }
-
-    public function unlock(Request $request)
-    {
-        $request->validate(['event_id' => 'required|exists:events,id']);
-        DB::transaction(function () use ($request) {
-            $event = Event::whereKey($request->event_id)->lockForUpdate()->firstOrFail();
-            $event->results_locked = false;
-            $event->save();
-            Tabulation::whereHas('contestant', fn ($q) => $q->where('event_id', $event->id))->update(['is_locked' => false]);
-            AuditLog::log('results_unlocked', 'Reopened results for event '.$event->name);
-        }, 3);
-
-        return back()->with('success', 'Results reopened. Judges may unlock their score sheets.');
     }
 
     // Set message
@@ -281,7 +244,6 @@ class TabulationController extends Controller
         DB::transaction(function () use ($request) {
             $contestant = Contestant::findOrFail($request->contestant_id);
             $event = Event::whereKey($contestant->event_id)->lockForUpdate()->firstOrFail();
-            abort_if($event->results_locked, 423, 'Finalized results cannot be changed.');
             Tabulation::updateOrCreate(['contestant_id' => $contestant->id], ['event_id' => $event->id, 'message' => $request->message]);
         }, 3);
 

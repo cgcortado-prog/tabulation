@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Event;
 use App\Models\AuditLog;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class EventController extends Controller
@@ -166,7 +167,6 @@ class EventController extends Controller
     // Store the assigned judges for an event
     public function storeAssignedJudges(Request $request, Event $event)
     {
-        abort_if($event->results_locked, 423, 'Reopen results before changing the judging panel.');
         $request->validate([
             'judges' => 'required|array',
             'judges.*' => [
@@ -215,12 +215,14 @@ class EventController extends Controller
 
     public function resetScores(Event $event)
     {
-        abort_if($event->results_locked, 423, 'Reopen results before resetting scores.');
         $contestantIds = \App\Models\Contestant::where('event_id', $event->id)->pluck('id');
         
         if ($contestantIds->isNotEmpty()) {
-            \App\Models\Score::whereIn('contestant_id', $contestantIds)->delete();
-            \App\Models\Tabulation::whereIn('contestant_id', $contestantIds)->delete();
+            DB::transaction(function () use ($contestantIds) {
+                \App\Models\Score::whereIn('contestant_id', $contestantIds)->update(['finalized_at' => null]);
+                \App\Models\Score::whereIn('contestant_id', $contestantIds)->delete();
+                \App\Models\Tabulation::whereIn('contestant_id', $contestantIds)->delete();
+            });
         }
         
         AuditLog::log('event_scores_reset', 'Deleted all scores for event: ' . $event->name);

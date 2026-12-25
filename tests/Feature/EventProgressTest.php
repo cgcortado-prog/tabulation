@@ -26,7 +26,8 @@ class EventProgressTest extends TestCase
         $component = Livewire::actingAs($admin)->test(EventProgress::class, ['eventId' => $event->id]);
         $component->assertSee('0 of 1 scores saved');
         Score::create(['contestant_id' => $contestant->id, 'criteria_id' => $criteria->id, 'judge_id' => $judge->id, 'score' => 90]);
-        $component->call('$refresh')->assertSee('1 of 1 scores saved')->assertSee('Awaiting finalization');
+        $component->call('$refresh')->assertSee('1 of 1 scores saved')->assertSee('Complete')
+            ->assertDontSee('Finalize')->assertDontSee('Reopen results');
     }
 
     public function test_judge_cannot_access_admin_progress_component(): void

@@ -19,7 +19,7 @@ test('tablet scoring saves automatically and survives reload without script erro
     const form = page.locator('.score-cell').first();
     await form.locator('input').fill('37.5');
     await expect(form).toHaveAttribute('data-saved', '37.50');
-    await expect(form.locator('.cell-status')).toHaveText('Saved');
+    await expect(form.locator('.cell-status')).toContainText('Saved');
     await page.reload();
     await expect(page.locator('.score-cell').first().locator('input')).toHaveValue('37.50');
     await page.screenshot({ path: 'test-results/tablet-scoring.png', fullPage: true });
@@ -52,7 +52,6 @@ test('offline edits are queued and acknowledged when the connection returns', as
     await form.locator('input').fill('42');
     await expect(form.locator('.cell-status')).toContainText('Pending');
     expect((await pending(page))[0].data.score).toBe('42');
-    await expect(page.locator('#finalize-scores')).toBeDisabled();
     await context.setOffline(false);
     await expect(form).toHaveAttribute('data-saved', '42.00');
     expect(await pending(page)).toEqual([]);
@@ -64,10 +63,22 @@ test('phone controls remain usable without horizontal page overflow', async ({ p
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
     expect(overflow).toBe(false);
     const input = await page.locator('.score-cell input').first().boundingBox();
-    const button = await page.locator('.score-cell button').first().boundingBox();
+    const button = await page.locator('#finalize-all-scores').boundingBox();
     expect(input.height).toBeGreaterThanOrEqual(44);
     expect(button.height).toBeGreaterThanOrEqual(44);
     await page.screenshot({ path: 'test-results/phone-scoring.png', fullPage: true });
+});
+
+test('judge score input is capped at its criterion maximum', async ({ page }) => {
+    await loginJudge(page);
+    const form = page.locator('.score-cell').first();
+    const input = form.locator('input');
+    const maximum = await input.getAttribute('max');
+
+    await input.fill(String(Number(maximum) + 1));
+
+    await expect(input).toHaveValue(maximum);
+    await expect(form).toHaveAttribute('data-saved', `${Number(maximum).toFixed(2)}`);
 });
 
 test('admin progress updates when a judge saves, without reloading the page', async ({ page, browser }) => {
@@ -102,17 +113,19 @@ test('admin progress updates when a judge saves, without reloading the page', as
     } finally { await judgeContext.close(); }
 });
 
-test('judges finalize complete sheets and the administrator finalizes the event', async ({ page }) => {
+test('scores autosave and remain editable until global finalization', async ({ page }) => {
     for (const [code, value] of [['E2E001', '35'], ['E2E002', '40']]) {
         await loginJudge(page, code);
         await page.locator('details').evaluateAll(cards => cards.forEach(card => { card.open = true; }));
+        await expect(page.locator('.unlock-score-form')).toHaveCount(0);
+        await expect(page.locator('.score-cell button')).toHaveCount(0);
         for (const form of await page.locator('.score-cell').all()) {
             await form.locator('input').fill(value);
             await expect(form).toHaveAttribute('data-saved', `${value}.00`);
         }
-        page.once('dialog', dialog => dialog.accept());
-        await page.locator('#finalize-scores').click();
-        await expect(page.locator('.score-cell input:disabled')).toHaveCount(4);
+        await expect(page.locator('.score-cell input:disabled')).toHaveCount(0);
+        await expect(page.locator('.finalize-contestant')).toHaveCount(0);
+        await expect(page.locator('#finalize-all-scores')).toBeEnabled();
     }
     await page.goto('/admin');
     await page.locator('#admin_email').fill('admin@example.test');
@@ -121,9 +134,8 @@ test('judges finalize complete sheets and the administrator finalizes the event'
     await page.locator('#btnStep2').click();
     await page.waitForURL('**/admin/dashboard');
     await page.goto('/events/1');
-    await expect(page.getByRole('button', { name: 'Finalize event results' })).toBeEnabled();
-    await page.getByRole('button', { name: 'Finalize event results' }).click();
-    await expect(page.locator('.event-progress')).toContainText('Results finalized');
+    await expect(page.locator('.event-progress')).toContainText('8 of 8 scores saved');
+    await expect(page.locator('.event-progress')).not.toContainText(/finalize|reopen/i);
     for (const path of ['/tabulation/print?event_id=1&admin_name=Test%20Admin', '/tabulation/print-category/1', '/tabulation/print-judge/1/1']) {
         const pdf = await page.request.get(path);
         expect(pdf.status()).toBe(200);
@@ -133,6 +145,41 @@ test('judges finalize complete sheets and the administrator finalizes the event'
     await page.goto('/results/1');
     await expect(page.locator('body')).toContainText('75.00%');
     await loginJudge(page);
-    await expect(page.locator('.score-cell input:disabled')).toHaveCount(4);
-    await expect(page.locator('#judge-scoring')).toContainText('This event is closed for scoring');
+    await expect(page.locator('.score-cell input:disabled')).toHaveCount(0);
+});
+
+test('global finalization confirms, counts down, closes contestants, and prompts for feedback', async ({ page }) => {
+    await loginJudge(page);
+    await page.locator('.contestant-scorecard').evaluateAll(cards => cards.forEach(card => { card.open = true; }));
+    for (const form of await page.locator('.score-cell').all()) {
+        await form.locator('input').fill('35');
+        await expect(form).toHaveAttribute('data-saved', '35.00');
+    }
+    const cards = page.locator('.contestant-scorecard');
+    await expect(cards).toHaveCount(2);
+
+    const finalizeButton = page.locator('#finalize-all-scores');
+    await expect(finalizeButton).toBeEnabled();
+    await finalizeButton.click();
+    await expect(page.locator('#confirmModal')).toHaveClass(/active/);
+    await expect(page.locator('#confirmTitle')).toHaveText('Finalize All Scores?');
+    await expect(page.locator('#confirmMessage')).toContainText('Are you sure');
+    await page.locator('#confirmCancelBtn').click();
+    await expect(page.locator('#confirmModal')).not.toHaveClass(/active/);
+    await expect(finalizeButton).toBeEnabled();
+
+    await finalizeButton.click();
+    await page.locator('#confirmOkBtn').click();
+    await expect(page.locator('#confirmTitle')).toHaveText('Finalizing Scores');
+    await expect(page.locator('#confirmMessage')).toContainText('5');
+    await expect(page.locator('#confirmCancelBtn')).toContainText('Cancel Finalization');
+    await expect(cards.locator('.score-cell input:disabled')).toHaveCount(4);
+    await expect(cards.nth(0)).toHaveJSProperty('open', false, { timeout: 10000 });
+    await expect(cards.nth(1)).toHaveJSProperty('open', false, { timeout: 10000 });
+    await expect(page.locator('#confirmModal')).not.toHaveClass(/active/, { timeout: 15000 });
+
+    await expect(page.locator('#feedbackModal')).toHaveClass(/active/);
+    await expect(page.locator('#feedbackModal')).toContainText('How was your judging experience?');
+    await expect(page.locator('.contestant-scorecard[data-finalized="1"]')).toHaveCount(2);
+    await expect(finalizeButton).toBeDisabled();
 });

@@ -4,14 +4,18 @@ namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
 use App\Models\JudgeFeedback;
+use App\Services\ScoreService;
 use Illuminate\Http\Request;
 
 class JudgeFeedbackController extends Controller
 {
-    public function store(Request $request)
+    public function store(Request $request, ScoreService $scores)
     {
         $judge = $request->user();
         abort_unless($judge->event_id, 422, 'No event is assigned to this judge.');
+        $event = $judge->event;
+        abort_unless($event, 422, 'No event is assigned to this judge.');
+        abort_unless($scores->allContestantsFinalized($judge, $event), 422, 'Finalize all contestant scores before submitting feedback.');
 
         $data = $request->validate([
             'rating' => ['required', 'integer', 'between:1,5'],

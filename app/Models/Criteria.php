@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class Criteria extends Model
 {
-    use HasFactory, \App\Models\Concerns\ProtectsFinalizedEvent;
+    use HasFactory;
 
     protected $table = 'criteria';
 

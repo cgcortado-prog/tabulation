@@ -134,42 +134,28 @@ class ScoreSubmissionTest extends TestCase
         $this->assertNull($score->locked_at);
     }
 
-    public function test_locked_autosave_returns_json_and_preserves_the_score(): void
-    {
-        $score = $this->score(['is_locked' => true, 'locked_at' => now()]);
-        $this->postJson(route('scores.store'), $this->payload(['score' => 45, 'is_locked' => false]))
-            ->assertStatus(423)->assertJsonPath('message', 'Cannot update a locked score.');
-        $this->assertEquals(40, $score->fresh()->score);
-        $this->assertTrue((bool) $score->fresh()->is_locked);
-    }
-
-    public function test_bulk_lock_rejects_other_judges_scores_without_partial_changes(): void
-    {
-        $ownScore = $this->score();
-        $otherJudge = User::factory()->create(['role' => 'judge', 'event_id' => $this->event->id]);
-        $otherScore = $this->score(['judge_id' => $otherJudge->id]);
-
-        $this->postJson(route('scores.lock', $ownScore), ['score_ids' => [$ownScore->id, $otherScore->id]])->assertForbidden();
-        $this->assertFalse((bool) $ownScore->fresh()->is_locked);
-        $this->assertFalse((bool) $otherScore->fresh()->is_locked);
-    }
-
-    public function test_bulk_lock_rejects_scores_from_a_previous_event(): void
+    public function test_previously_locked_scores_remain_editable(): void
     {
         $score = $this->score();
-        $otherEvent = Event::create(['name' => 'Next show', 'date' => '2026-12-04']);
-        $this->judge->update(['event_id' => $otherEvent->id]);
+        $score->forceFill(['is_locked' => true, 'locked_at' => now()])->save();
 
-        $this->postJson(route('scores.lock', $score), ['score_ids' => [$score->id]])->assertForbidden();
-        $this->assertFalse((bool) $score->fresh()->is_locked);
+        $this->postJson(route('scores.store'), $this->payload(['score' => 45]))
+            ->assertOk()->assertJson(['success' => true]);
+        $this->assertEquals(45, $score->fresh()->score);
     }
 
-    public function test_judge_can_lock_their_own_scores(): void
+    public function test_global_finalization_requires_scores_and_old_lock_endpoints_are_removed(): void
     {
-        $score = $this->score();
-        $this->post(route('scores.lock', $score), ['score_ids' => [$score->id]])->assertSessionHas('success');
-        $this->assertTrue((bool) $score->fresh()->is_locked);
-        $this->assertNotNull($score->fresh()->locked_at);
+        $this->postJson('/scores/finalize')->assertUnprocessable()->assertJsonValidationErrors('scores');
+
+        foreach ([
+            '/scores/1/lock',
+            '/scores/1/unlock',
+            '/tabulation/lock',
+            '/tabulation/unlock',
+        ] as $path) {
+            $this->postJson($path)->assertNotFound();
+        }
     }
 
     public function test_create_form_ignores_requested_event_and_uses_judges_assignment(): void

@@ -72,6 +72,9 @@ function updateMaxScore() {
     }
 }
 
+document.getElementById('score').addEventListener('input', function() {
+    if (this.value !== '' && Number(this.value) > Number(this.max)) this.value = this.max;
+});
 document.getElementById('criteria_id').addEventListener('change', updateMaxScore);
 // Run on load
 updateMaxScore();

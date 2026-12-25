@@ -6,15 +6,27 @@ export function setupJudgeScoring(root) {
     const key = `tabulation:${new URL(endpoint).pathname}:judge:${root.dataset.judge}:event:${root.dataset.event}:v1`;
     const status = root.querySelector('#sync-status');
     const retry = root.querySelector('#retry-scores');
-    const finalize = root.querySelector('#finalize-scores');
     const timers = new Map();
     const sameScore = (a, b) => a !== '' && b !== '' && Number(a) === Number(b);
+    const clampToMaximum = input => {
+        if (input.value !== '' && Number(input.value) > Number(input.max)) input.value = input.max;
+    };
     const formFor = data => forms.find(form => form.dataset.contestant === String(data.contestant_id) && form.dataset.criteria === String(data.criteria_id));
+    const finalizeButton = root.querySelector('#finalize-all-scores');
+    const confirmModal = document.getElementById('confirmModal');
+    const feedbackModal = root.querySelector('#feedbackModal');
+    const finalizationError = root.querySelector('#finalization-error');
+    let countdownTimer = null;
+    let finalizationPending = false;
+
     const reportError = error => {
         const notice = root.querySelector('#score-storage-error');
         notice.textContent = `Unable to safely save scores: ${error.message} Keep this page open until resolved.`;
         notice.hidden = false;
-        if (finalize) finalize.disabled = true;
+    };
+    const showFinalizationError = message => {
+        finalizationError.textContent = message;
+        finalizationError.hidden = false;
     };
 
     const queue = new ScoreQueue({
@@ -72,24 +84,128 @@ export function setupJudgeScoring(root) {
         status.textContent = entries.length ? `${entries.length} pending score${entries.length === 1 ? '' : 's'}${errors ? ` · ${errors} need attention` : ''}`
             : dirty ? 'Score sheet is incomplete' : 'All scores saved';
         retry.disabled = entries.length === 0 || !navigator.onLine;
-        if (finalize) finalize.disabled = entries.length > 0 || dirty || forms.length === 0 || forms.every(form => form.dataset.locked === '1');
         root.querySelectorAll('.contestant-scorecard').forEach(card => {
             const cells = [...card.querySelectorAll('.score-cell')];
             const saved = cells.filter(form => sameScore(form.elements.score.value, form.dataset.saved)).length;
             const dirty = cells.filter(form => form.elements.score.value !== '' && !sameScore(form.elements.score.value, form.dataset.saved)).length;
-            const finalized = cells.length > 0 && cells.every(form => form.dataset.locked === '1');
             const queued = cells.filter(form => entries.some(entry => Number(entry.data.contestant_id) === Number(form.dataset.contestant) && Number(entry.data.criteria_id) === Number(form.dataset.criteria))).length;
+            const finalized = card.dataset.finalized === '1';
+            const closed = card.dataset.closed === '1';
 
             card.classList.toggle('is-scored', saved > 0);
             card.classList.toggle('is-complete', saved === cells.length && cells.length > 0);
             card.classList.toggle('has-update', dirty > 0 || queued > 0);
+            card.querySelectorAll('.score-cell input').forEach(input => {
+                input.disabled = finalized || finalizationPending || closed;
+            });
 
             if (finalized) card.querySelector('.contestant-progress').textContent = 'Finalized';
+            else if (finalizationPending) card.querySelector('.contestant-progress').textContent = 'Submitting final scores…';
             else if (dirty > 0 || queued > 0) card.querySelector('.contestant-progress').textContent = 'Update pending';
             else if (saved === 0) card.querySelector('.contestant-progress').textContent = 'Not scored';
             else if (saved === cells.length) card.querySelector('.contestant-progress').textContent = 'Scored · complete';
             else card.querySelector('.contestant-progress').textContent = `Scored ${saved}/${cells.length}`;
         });
+        const allSaved = forms.length > 0 && forms.every(form =>
+            form.elements.score.value !== '' && sameScore(form.elements.score.value, form.dataset.saved)
+        );
+        finalizeButton.disabled = root.dataset.closed === '1' || root.dataset.finalized === '1'
+            || finalizationPending || !allSaved || entries.length > 0;
+        finalizeButton.textContent = root.dataset.finalized === '1'
+            ? 'All scores finalized'
+            : finalizationPending ? 'Finalizing scores…' : 'Finalize all scores';
+    }
+
+    function cancelFinalizationCountdown() {
+        if (countdownTimer) clearInterval(countdownTimer);
+        countdownTimer = null;
+        finalizationPending = false;
+        window.closeConfirmModal();
+        refresh();
+    }
+
+    async function commitFinalization() {
+        try {
+            await queue.flush();
+            const entries = queue.entries();
+            const allSaved = forms.length > 0 && forms.every(form =>
+                form.elements.score.value !== '' && sameScore(form.elements.score.value, form.dataset.saved)
+            );
+            if (entries.length > 0 || !allSaved) {
+                throw new Error('Some scores are still pending. Resolve the save status and submit again.');
+            }
+
+            const response = await fetch(finalizeButton.dataset.url, {
+                method: 'POST',
+                credentials: 'same-origin',
+                signal: AbortSignal.timeout(15000),
+                headers: { Accept: 'application/json', 'X-CSRF-TOKEN': root.dataset.csrf },
+            });
+            let body;
+            try { body = await response.json(); } catch {
+                throw new Error('The server did not confirm finalization. Reload this page to check the saved status.');
+            }
+            if (!response.ok || body.success !== true) {
+                const message = Object.values(body.errors ?? {}).flat().join(' ') || body.message || 'The server rejected finalization.';
+                throw new Error(message);
+            }
+
+            root.dataset.finalized = '1';
+            finalizationPending = false;
+            root.querySelectorAll('.contestant-scorecard').forEach(card => {
+                card.dataset.finalized = '1';
+                card.open = false;
+                card.querySelectorAll('.score-cell .cell-status').forEach(status => {
+                    status.textContent = 'Finalized · cannot be edited';
+                });
+            });
+            window.closeConfirmModal();
+            if (body.all_finalized) feedbackModal?.classList.add('active');
+            refresh();
+        } catch (error) {
+            finalizationPending = false;
+            window.closeConfirmModal();
+            refresh();
+            showFinalizationError(`Unable to finalize these scores: ${error.message}`);
+        }
+    }
+
+    function startFinalizationCountdown() {
+        finalizationError.hidden = true;
+        finalizationPending = true;
+        refresh();
+
+        const titleEl = document.getElementById('confirmTitle');
+        const messageEl = document.getElementById('confirmMessage');
+        const okBtn = document.getElementById('confirmOkBtn');
+        const cancelBtn = document.getElementById('confirmCancelBtn');
+        const iconEl = document.getElementById('confirmIcon');
+
+        titleEl.innerText = 'Finalizing Scores';
+        iconEl.innerHTML = '<i class="fas fa-clipboard-check" style="color: var(--color-warning);"></i>';
+        okBtn.style.display = 'none';
+        cancelBtn.style.display = 'inline-flex';
+        cancelBtn.style.alignItems = 'center';
+        cancelBtn.style.justifyContent = 'center';
+        cancelBtn.innerHTML = '<i class="fas fa-times" style="margin-right: 6px;"></i> Cancel Finalization';
+        cancelBtn.onclick = cancelFinalizationCountdown;
+        confirmModal.classList.add('active');
+
+        let seconds = 5;
+        messageEl.innerHTML = `All contestant scores will be finalized in <br><strong style="font-size: 3rem; color: var(--color-danger); display: block; margin: 1rem 0;">${seconds}</strong>`;
+        if (window._logoutTimer) clearInterval(window._logoutTimer);
+        countdownTimer = setInterval(() => {
+            seconds -= 1;
+            if (seconds > 0) {
+                messageEl.innerHTML = `All contestant scores will be finalized in <br><strong style="font-size: 3rem; color: var(--color-danger); display: block; margin: 1rem 0;">${seconds}</strong>`;
+                return;
+            }
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+            cancelBtn.style.display = 'none';
+            messageEl.innerHTML = '<div style="margin: 2rem 0;"><i class="fas fa-spinner fa-spin" style="font-size: 2rem;"></i><p style="margin-top: 1rem;">Finalizing scores securely...</p></div>';
+            commitFinalization();
+        }, 1000);
     }
 
     const flush = options => queue.flush(options).catch(reportError);
@@ -103,6 +219,7 @@ export function setupJudgeScoring(root) {
             } catch (error) { reportError(error); return false; }
         };
         input.addEventListener('input', () => {
+            clampToMaximum(input);
             clearTimeout(timers.get(form));
             if (sameScore(input.value, form.dataset.saved)) {
                 form.querySelector('.cell-status').textContent = form.dataset.originalSaved !== '' ? 'Saved · can be updated' : 'Not scored';
@@ -137,13 +254,34 @@ export function setupJudgeScoring(root) {
         flush();
     } catch (error) { reportError(error); }
     retry.addEventListener('click', () => flush({ retryRejected: true }));
+    finalizeButton.addEventListener('click', () => {
+        window.confirmAction(
+            'Are you sure you want to submit final scores for all contestants? Finalized scores cannot be edited by judges.',
+            startFinalizationCountdown,
+            { title: 'Finalize All Scores?', danger: 'medium' }
+        );
+    });
+    root.querySelector('#dismiss-feedback')?.addEventListener('click', () => feedbackModal.classList.remove('active'));
+    root.querySelectorAll('#feedbackModal input[name="rating"]').forEach(radio => {
+        radio.addEventListener('change', function () {
+            const selected = Number(this.value);
+            root.querySelectorAll('#feedbackModal .feedback-star').forEach((star, index) => {
+                star.style.color = index < selected ? '#f59e0b' : '#cbd5e1';
+            });
+        });
+    });
+    document.addEventListener('keydown', event => {
+        if (countdownTimer && ['Enter', 'Escape'].includes(event.key)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            cancelFinalizationCountdown();
+            return;
+        }
+        if (event.key === 'Escape' && feedbackModal?.classList.contains('active')) feedbackModal.classList.remove('active');
+    }, true);
     window.addEventListener('online', () => { refresh(); flush({ retryRejected: true }); });
     window.addEventListener('offline', () => { refresh(); });
     window.addEventListener('storage', event => { if (event.key === key) { try { restore(); } catch (error) { reportError(error); } } });
-    root.querySelector('#finalize-scores-form')?.addEventListener('submit', event => {
-        refresh();
-        if (finalize.disabled || !window.confirm('Finalize all saved scores? You must unlock finalized scores before editing.')) event.preventDefault();
-    });
     setInterval(() => { if (navigator.onLine && document.visibilityState === 'visible') flush(); }, 10000);
 
     const pollPerforming = async () => {

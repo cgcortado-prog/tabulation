@@ -89,10 +89,8 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
     Route::get('/events/{event}/assign-judges', [EventController::class, 'assignJudges'])->name('events.assignJudges');
     Route::post('/events/{event}/assign-judges', [EventController::class, 'storeAssignedJudges'])->name('events.storeAssignedJudges');
 
-    // Tabulation Control (override, lock, unlock, message)
+    // Tabulation Control
     Route::post('/tabulation/override', [TabulationController::class, 'override'])->name('tabulation.override');
-    Route::post('/tabulation/lock', [TabulationController::class, 'lock'])->name('tabulation.lock');
-    Route::post('/tabulation/unlock', [TabulationController::class, 'unlock'])->name('tabulation.unlock');
     Route::post('/tabulation/message', [TabulationController::class, 'message'])->name('tabulation.message');
 
     // PDF Export / Print
@@ -143,12 +141,8 @@ Route::middleware(['auth', 'role:judge'])->group(function () {
     Route::get('/judge/current-performing', [JudgeController::class, 'currentPerforming'])->name('judge.currentPerforming');
 
     // Scoring
-    Route::post('/scores/finalize', [ScoreController::class, 'finalize'])->name('scores.finalize');
+    Route::post('/scores/finalize', [ScoreController::class, 'finalizeAll'])->name('scores.finalize');
     Route::resource('scores', ScoreController::class);
-
-    // Score Lock/Unlock
-    Route::post('/scores/{score}/lock', [ScoreController::class, 'lock'])->name('scores.lock');
-    Route::post('/scores/{score}/unlock', [ScoreController::class, 'unlock'])->name('scores.unlock');
 
     // Profile Management
     Route::get('/judge/profile', [AuthController::class, 'profile'])->name('judge.profile');
